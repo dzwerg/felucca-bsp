@@ -612,7 +612,8 @@ static void test_failed_probe(void)
         usb_host_task(now);
         assert(fm1_ms == now && !uh.run && !uh.msg);
     }
-    assert(root_resets == 1 && host_attaches == 1 && setup_requests == requests);
+    assert(root_resets == 3 && host_attaches == 1 && setup_requests == requests);
+    assert(uh.attempts == 3u && uh.diag_stage == 1u && uh.diag_error == -3);
     usb_host_switch(0); usb_host_task(fm1_ms); uh.msg = 0;
 
     connect(HUB);
@@ -626,6 +627,23 @@ static void test_failed_probe(void)
     assert(setup_requests == requests);
     usb_host_switch(0); usb_host_task(fm1_ms); uh.msg = 0;
     puts("USB host: failed EP0 probe and unresponsive idle hub wait for unplug/replug: OK");
+}
+
+static void test_transient_ep0_recovery(void)
+{
+    connect(KBD);
+    ep0_timeout = 1;
+    host_on();
+    for (int i = 0; i < 100 && uh.attempts == 0u; ++i) {
+        fm1_ms += 20u;
+        usb_host_task(fm1_ms);
+    }
+    assert(!uh.run && uh.attempts == 1u && uh.diag_stage == 1u && uh.diag_error == -3);
+    ep0_timeout = 0;                     /* analogBEAST is now ready to answer */
+    assert(enumerate() && uh.run && uh.msg == UH_MSG_MIDI);
+    assert(uh.attempts == 0u && root_resets == 2u);
+    usb_host_switch(0); usb_host_task(fm1_ms);
+    puts("USB host: transient first EP0 failure recovers on second attempt: OK");
 }
 
 static void test_hub_synth_unplug(void)
@@ -816,6 +834,7 @@ int main(void)
     test_idle_hub(0);
     test_idle_hub(1);
     test_failed_probe();
+    test_transient_ep0_recovery();
     test_hub_synth_unplug();
     test_host_output(0);
     test_host_output(1);

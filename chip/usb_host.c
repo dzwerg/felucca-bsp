@@ -42,6 +42,11 @@ static struct {
     uint8_t hub_addr, hub_mps, hub_ports, hub_poll_port;
     uint8_t in_ep, out_mps, tx_count, tx_errors, line_idle;
     uint8_t msg;                                        /* one UH_MSG_* for the application */
+    /* KSTEP_USB_ENUM_DIAG_V056: stage: 1=dev8 2=address 3=cfg9 4=cfgdata
+     * 5=no MIDI IF 6=set cfg 7=set iface 8=hub. err: 0=class mismatch,
+     * -1=no ACK, -2=STALL, -3=timeout, -4=short descriptor. */
+    uint8_t diag_stage, attempts;
+    int8_t diag_error;
     volatile uint8_t errors;
     uint32_t t_ms, retry_ms;
     uint32_t tx_ms, hub_poll_ms;
@@ -52,6 +57,11 @@ static struct {
 static void usb_host_switch(uint32_t on) { if (!usb.detached) uh.want = on != 0; }
 static uint32_t usb_host_active(void) { return uh.on; }
 static uint32_t usb_host_connected(void) { return uh.run; }
+static uint32_t usb_host_diag(void)
+{
+    return (uint32_t)uh.diag_stage | ((uint32_t)(uint8_t)uh.diag_error << 8) |
+           ((uint32_t)uh.attempts << 16);
+}
 static uint32_t usb_host_message(void)
 {
     uint32_t msg = uh.msg;
@@ -109,14 +119,12 @@ static int uh_ctl(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t i
     fm1_usb_ep0_send(ep0buf, 8);
     sie_wr(S_CSR0, 0x0Au);                              /* SetupPkt | TxPktRdy */
     r = uh_csr0(0, 0x02u);
-    if (r < 0)
-        return r;
+    if (r < 0) { uh.diag_error = (int8_t)r; return r; }
     if (len && (rt & 0x80u)) {
         while (got < len) {
             sie_wr(S_CSR0, 0x20u);                      /* ReqPkt */
             r = uh_csr0(0x01u, 0);
-            if (r < 0)
-                return r;
+            if (r < 0) { uh.diag_error = (int8_t)r; return r; }
             n = sie_rd(S_COUNT0);
             if (n > 64u)
                 n = 64u;
@@ -138,6 +146,7 @@ static int uh_ctl(uint8_t addr, uint8_t rt, uint8_t rq, uint16_t val, uint16_t i
         if (r >= 0)
             sie_wr(S_CSR0, 0);
     }
+    if (r < 0) uh.diag_error = (int8_t)r;
     return r < 0 ? r : (int)got;
 }
 
@@ -151,35 +160,51 @@ static int uh_probe(uint8_t depth, uh_midi_t *m)
     uint8_t d8[8], mps, cls, addr = uh.next_addr++;
     uint32_t total;
     int r;
+    uh.diag_stage = 1; uh.diag_error = 0;
     r = uh_ctl(0, 0x80, 6, 0x0100, 0, 8, d8, 8);        /* GET_DESCRIPTOR(device), first 8 bytes */
-    if (r < 8)
+    if (r < 8) {
+        if (r >= 0) uh.diag_error = -4;
         return 0;
+    }
     mps = d8[7] == 16u || d8[7] == 32u || d8[7] == 64u ? d8[7] : 8u;
     cls = d8[4];
+    uh.diag_stage = 2; uh.diag_error = 0;
     if (uh_ctl(0, 0x00, 5, addr, 0, 0, 0, mps) < 0)     /* SET_ADDRESS */
         return 0;
     uh_wait(10);                                        /* the device settles to its new address */
+    uh.diag_stage = 3; uh.diag_error = 0;
     r = uh_ctl(addr, 0x80, 6, 0x0200, 0, 9, uh_cfg, mps);
-    if (r < 9)
+    if (r < 9) {
+        if (r >= 0) uh.diag_error = -4;
         return 0;
+    }
     total = (uint32_t)(uh_cfg[2] | uh_cfg[3] << 8);
     if (total > sizeof uh_cfg)
         total = sizeof uh_cfg;
     if (total > 9u) {
+        uh.diag_stage = 4; uh.diag_error = 0;
         r = uh_ctl(addr, 0x80, 6, 0x0200, 0, (uint16_t)total, uh_cfg, mps);
-        if (r < 9)
+        if (r < 9) {
+            if (r >= 0) uh.diag_error = -4;
             return 0;
+        }
         total = (uint32_t)r;
     }
-    if (cls == 9u)                                      /* a hub */
+    if (cls == 9u) {                                    /* a hub */
+        uh.diag_stage = 8;
         return depth == 0u ? uh_hub_probe(addr, mps, uh_cfg[5], m) : 0;
+    }
+    uh.diag_stage = 5; uh.diag_error = 0;
     if (!uh_parse_midi(uh_cfg, total, m))
         return 0;
+    uh.diag_stage = 6; uh.diag_error = 0;
     if (uh_ctl(addr, 0x00, 9, m->cfg, 0, 0, 0, mps) < 0)   /* SET_CONFIGURATION */
         return 0;
+    uh.diag_stage = 7; uh.diag_error = 0;
     if (m->alt && uh_ctl(addr, 0x01, 11, m->alt, m->iface, 0, 0, mps) < 0)   /* SET_INTERFACE */
         return 0;
     uh.dev = addr;
+    uh.diag_stage = 0; uh.diag_error = 0;
     return 1;
 }
 
@@ -314,6 +339,8 @@ static void uh_host_up(void)
     uh.seen = 0;
     uh.line_idle = 0;
     uh.hub_addr = 0;
+    uh.diag_stage = 0; uh.diag_error = 0;
+    uh.attempts = 0;
 }
 
 /* a device is on the line: reset the bus and find the MIDI endpoint */
@@ -335,10 +362,18 @@ static void uh_connect(void)
         uh_start_ep(&m);
         uh.msg = UH_MSG_MIDI;
         uh.tried = 0;
+        uh.attempts = 0;
     } else {
-        if (!uh.tried)
-            uh.msg = UH_MSG_NOMIDI;                     /* said once per attach */
-        uh.tried = 1;
+        /* An EP0 failure is NOT a missing MIDI interface. Recover at most twice
+         * with a 750-ms quiet interval. Genuine non-MIDI devices remain unprobed. */
+        if (uh.attempts < 3u) uh.attempts++;
+        if (uh.diag_error && uh.attempts < 3u && !uh.hub_addr) {
+            uh.tried = 2;
+            uh.retry_ms = fm1_ms + 750u;
+        } else {
+            uh.tried = 1;
+        }
+        uh.msg = UH_MSG_NOMIDI;
     }
 }
 
@@ -355,6 +390,9 @@ static void usb_host_task(uint32_t now)
         uh_session_end();
         uh.fault = 0;
         uh.tried = 0;
+        uh.attempts = 0;
+        uh.diag_stage = 0;
+        uh.diag_error = 0;
         if (uh.want) {
 #if FELUCCA_UAC
             uac_stream(0);
@@ -409,12 +447,21 @@ static void usb_host_task(uint32_t now)
         if (uh.line_idle < 5u) uh.line_idle++;
         if (uh.line_idle >= 5u) {                       /* debounce root disconnect while idle too */
             uh.tried = 0;
+            uh.attempts = 0;
+            uh.diag_stage = 0;
+            uh.diag_error = 0;
             uh.hub_addr = 0;
         }
         return;
     }
     uh.line_idle = 0;
     if (uh.tried) {
+        if (uh.tried == 2u && !uh.hub_addr) {
+            if ((int32_t)(now - uh.retry_ms) < 0) return;
+            uh.tried = 0;
+            uh.seen = 0;
+            return;
+        }
         if (uh.hub_addr && uh.hub_ports && (uint32_t)(now - uh.hub_poll_ms) >= 100u) {
             uint8_t b[4], p = uh.hub_poll_port;
             uh_midi_t m;
