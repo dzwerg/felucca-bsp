@@ -452,6 +452,11 @@ static void usb_host_task(uint32_t now)
             mr_r = mr_w;
             tx_mid = 0;
 #endif
+#if FELUCCA_VENDOR
+            vo_r = vo_w;                                /* (the vendor pair's bytes, both ways: dropped) */
+            vi_r = vi_w;
+            vb.rx_pend = 0;
+#endif
             usb.sx_on = 0;
             fm1_usb_off();
             uh.on = 1;

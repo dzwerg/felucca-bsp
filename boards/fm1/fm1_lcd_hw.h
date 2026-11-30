@@ -10,6 +10,7 @@
  *   fm1_lcd_send_data(p, n)    D/C high, CS low, DMA n bytes from RAM p
  *   fm1_lcd_wait()             0 done, -1 timeout (counted); pending cleared, the SPI left on either way
  *   fm1_lcd_spi_off()          SPI1 off (fm1_lcd.h after a timeout; fm1_lcd_hw_init turns it on again)
+ *   fm1_lcd_xfer_done()        the running transfer is over (a look: no wait, nothing cleared)
  *   fm1_lcd_deselect()         CS high
  *   fm1_lcd_backlight(on)      PA2 low (on) / high (off); the TIMER5 scan writes port A too: IRQs off around it
  */
@@ -77,6 +78,7 @@ static int fm1_lcd_wait(void)
 }
 
 FM1_INLINE void fm1_lcd_spi_off(void) { FM1_LCD_SPI_CON &= ~1u; }
+FM1_INLINE uint32_t fm1_lcd_xfer_done(void) { return FM1_LCD_SPI_CON & 0x8000u; }   /* the transfer is over (no wait) */
 
 FM1_INLINE void fm1_lcd_deselect(void) { FM1_LCD_PC_OUT |= FM1_LCD_CS; }
 
