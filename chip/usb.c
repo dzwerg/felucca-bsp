@@ -760,6 +760,10 @@ static const uint8_t STR2[] = {16, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c
  * descriptor at a time, so one buffer serves both. */
 static uint8_t usb_str_buf[2 + 2 * 31];
 
+#ifdef FELUCCA_USB_DYNAMIC_PRODUCT
+static volatile uint8_t usb_product_remote;
+#endif
+
 static int usb_str_desc(const char *s, const uint8_t **d, uint16_t *l)
 {
     uint32_t n = 0;
@@ -822,7 +826,11 @@ static int get_desc(uint32_t wvalue, const uint8_t **d, uint16_t *l)
 #endif
         case 2:
 #ifdef FELUCCA_USB_PRODUCT
+            #ifdef FELUCCA_USB_DYNAMIC_PRODUCT
+            return usb_str_desc(usb_product_remote ? "FM-1" : FELUCCA_USB_PRODUCT, d, l);
+#else
             return usb_str_desc(FELUCCA_USB_PRODUCT, d, l);
+#endif
 #else
             *d = STR2;
             *l = sizeof STR2;
@@ -2609,5 +2617,24 @@ static __attribute__((unused)) void usb_cdc_switch(uint32_t on)
     cdc.dtr = 0;                                        /* the console stops writing */
     cdc.rx_pend = 0;
     usb_cdc_on = (uint8_t)on;
+}
+#endif
+
+#ifdef FELUCCA_USB_DYNAMIC_PRODUCT
+static void usb_product_switch(uint32_t remote)
+{
+    remote = remote != 0u;
+
+    if (usb_product_remote == remote)
+        return;
+
+    if (usb.up) {
+        usb.up = 0;
+        RING_PUBLISH();
+        fm1_usb_off();
+    }
+
+    usb.config = 0;
+    usb_product_remote = (uint8_t)remote;
 }
 #endif
